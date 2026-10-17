@@ -118,6 +118,10 @@ sudo target/debug/kde-plasma-framework-keyboard-brightness
 - The systemd service restricts device access to `uleds` and hidraw and applies filesystem and process hardening.
 - No keyboard firmware modification is required.
 
+## Contribution
+
+You can send patches to [mailto:asko@nmm.ee](asko@nmm.ee).
+
 ## License
 
 MIT
