@@ -111,28 +111,6 @@ Running the daemon manually requires root because Fedora restricts `/dev/uleds` 
 sudo target/debug/kde-plasma-framework-keyboard-brightness
 ```
 
-### Publishing a release
-
-Configure a repository Actions secret named `RELEASE_TOKEN` with permission to write repository releases. Push a version tag from a commit containing the release workflow:
-
-```sh
-git tag v0.1.0
-git push origin v0.1.0
-```
-
-The Forgejo workflow tests the project, builds Linux AMD64 and ARM64 executables, and publishes two `.tar.gz` archives with matching `.sha256` files. Tags containing `-` (such as `v0.2.0-rc.1`) are marked as prereleases; the installer's default selects the latest stable release. Use version tags containing only letters, digits, dots, underscores, and hyphens.
-
-New releases remain drafts until all uploads succeed. Rerunning the workflow replaces only its four named assets, preserving release notes and unrelated attachments. No release deletion is needed.
-
-To build the same archives locally:
-
-```sh
-rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-sh scripts/build-release.sh
-```
-
-Artifacts are written to `target/release-assets/`. Python 3 is only needed for the publishing script and installer/publisher tests, not for installation.
-
 ## Safety
 
 - The daemon accepts only Framework's keyboard USB IDs and the exact QMK raw-HID descriptor.
