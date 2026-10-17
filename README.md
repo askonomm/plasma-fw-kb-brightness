@@ -102,7 +102,7 @@ sudo systemctl daemon-reload
 cargo test
 cargo build
 make build
-python3 -m unittest discover -s tests
+node --test tests/*.test.mjs
 ```
 
 Running the daemon manually requires root because Fedora restricts `/dev/uleds` and `/dev/hidraw*`:

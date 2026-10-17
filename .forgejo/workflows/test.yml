@@ -16,7 +16,7 @@ jobs:
       - name: Install script test tools
         run: |
           apt-get update
-          apt-get install -y python3 shellcheck
+          apt-get install -y shellcheck
 
       - name: Install Rust
         run: |
@@ -35,4 +35,4 @@ jobs:
       - name: Check release and installer scripts
         run: |
           shellcheck install.sh scripts/build-release.sh
-          python3 -m unittest discover -s tests
+          node --test tests/*.test.mjs

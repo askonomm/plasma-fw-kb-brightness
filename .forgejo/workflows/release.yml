@@ -17,7 +17,7 @@ jobs:
       - name: Install system packages
         run: |
           apt-get update
-          apt-get install -y gcc python3
+          apt-get install -y gcc
 
       - name: Install Rust
         run: |
@@ -28,7 +28,7 @@ jobs:
       - name: Run tests
         run: |
           cargo test --locked
-          python3 -m unittest discover -s tests
+          node --test tests/*.test.mjs
 
       - name: Build and package Linux executables
         run: sh scripts/build-release.sh
@@ -40,4 +40,4 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
           RELEASE_SHA: ${{ github.sha }}
           RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-        run: python3 scripts/publish-release.py
+        run: node scripts/publish-release.mjs
