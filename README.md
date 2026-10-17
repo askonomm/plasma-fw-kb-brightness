@@ -34,6 +34,30 @@ Supported modules:
 
 ## Install
 
+### From a release (recommended)
+
+On Linux x86-64 or ARM64, install the latest stable release without Git, Rust, or Make:
+
+```sh
+curl -fsSL https://git.nmm.ee/asko/plasma-fw-kb-brightness/raw/branch/master/install.sh | sh
+```
+
+The installer requires `curl`, `tar` with gzip support, `sha256sum`, standard Linux utilities, systemd, and `modprobe`. It downloads the architecture-specific archive, verifies its SHA-256 checksum, installs the executable and service configuration, loads `uleds`, and enables/restarts the service. It uses `sudo` for installation unless already running as root. Checksums detect corruption; they are not independent signatures of the release.
+
+To inspect the script first or install a specific version:
+
+```sh
+curl -fsSL https://git.nmm.ee/asko/plasma-fw-kb-brightness/raw/branch/master/install.sh -o install.sh
+# Review install.sh before running it.
+sh install.sh v0.1.0
+```
+
+Rerun the installer to upgrade. Release archives contain statically linked musl executables, the systemd service, module-load configuration, and license. The same Framework hardware, kernel, and Plasma requirements still apply; an ARM64 build does not imply support for other keyboard hardware.
+
+### Build from source
+
+After cloning this repository:
+
 ```bash
 make install
 ```
@@ -62,12 +86,23 @@ make uninstall
 
 The virtual LED disappears when the service stops. The uninstall target removes the binary, service, and module-load configuration. It does not unload `uleds`, because another process may be using it; the unused module will disappear after reboot.
 
+If you installed from a release and have no checkout:
+
+```sh
+sudo systemctl disable --now kde-plasma-framework-keyboard-brightness.service
+sudo rm -f /usr/local/bin/kde-plasma-framework-keyboard-brightness \
+  /etc/systemd/system/kde-plasma-framework-keyboard-brightness.service \
+  /etc/modules-load.d/kde-plasma-framework-keyboard-brightness.conf
+sudo systemctl daemon-reload
+```
+
 ## Development
 
 ```bash
 cargo test
 cargo build
 make build
+node --test tests/*.test.mjs
 ```
 
 Running the daemon manually requires root because Fedora restricts `/dev/uleds` and `/dev/hidraw*`:
