@@ -1,58 +1,103 @@
 use crate::protocol::{self, REPORT_SIZE};
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
 const FRAMEWORK_VENDOR: &str = "000032AC";
-const SUPPORTED_PRODUCTS: &[&str] = &["00000012", "00000018", "00000019"];
+const SUPPORTED_MODULES: &[(&str, &str)] = &[
+    ("00000012", "ANSI keyboard"),
+    ("00000018", "ISO keyboard"),
+    ("00000019", "JIS keyboard"),
+    ("00000014", "numpad"),
+];
 const QMK_RAW_DESCRIPTOR: &[u8] = &[
     0x06, 0x60, 0xff, 0x09, 0x61, 0xa1, 0x01, 0x09, 0x62, 0x15, 0x00, 0x26, 0xff, 0x00, 0x95, 0x20,
     0x75, 0x08, 0x81, 0x02, 0x09, 0x63, 0x15, 0x00, 0x26, 0xff, 0x00, 0x95, 0x20, 0x75, 0x08, 0x91,
     0x02, 0xc0,
 ];
 
-pub struct Keyboard {
-    file: File,
-    path: PathBuf,
+#[derive(Debug, PartialEq)]
+pub struct Device {
+    pub path: PathBuf,
+    pub name: &'static str,
 }
 
-impl Keyboard {
-    pub fn discover() -> io::Result<Self> {
-        Self::discover_in(Path::new("/sys/class/hidraw"), Path::new("/dev"))
+impl fmt::Display for Device {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} at {}", self.name, self.path.display())
     }
+}
 
-    fn discover_in(sysfs: &Path, dev: &Path) -> io::Result<Self> {
-        for entry in fs::read_dir(sysfs)? {
-            let entry = entry?;
-            let device = entry.path().join("device");
-            if !is_supported_keyboard(&device)? || !is_qmk_raw_interface(&device)? {
-                continue;
-            }
+pub fn find_modules() -> io::Result<Vec<Device>> {
+    find_modules_in(Path::new("/sys/class/hidraw"), Path::new("/dev"))
+}
 
-            let path = dev.join(entry.file_name());
-            let file = OpenOptions::new().read(true).write(true).open(&path)?;
-            return Ok(Self { file, path });
+fn find_modules_in(sysfs: &Path, dev: &Path) -> io::Result<Vec<Device>> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(sysfs)? {
+        let entry = entry?;
+        let device = entry.path().join("device");
+        let Some(index) = supported_module(&device) else {
+            continue;
+        };
+        if is_qmk_raw_interface(&device) {
+            found.push((index, dev.join(entry.file_name())));
         }
-        Err(io::Error::new(
-            io::ErrorKind::NotFound,
-            "no supported Framework 16 QMK raw-HID interface found",
-        ))
+    }
+    found.sort();
+    Ok(found
+        .into_iter()
+        .map(|(index, path)| Device {
+            path,
+            name: SUPPORTED_MODULES[index].1,
+        })
+        .collect())
+}
+
+pub struct Module {
+    file: File,
+    device: Device,
+}
+
+impl fmt::Display for Module {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.device.fmt(f)
+    }
+}
+
+impl Module {
+    pub fn open(device: Device) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&device.path)?;
+        Ok(Self { file, device })
     }
 
     pub fn path(&self) -> &Path {
-        &self.path
+        &self.device.path
     }
 
     pub fn get_brightness(&mut self) -> io::Result<u8> {
         let response = self.transact(&protocol::get_brightness_report())?;
-        protocol::parse_brightness_response(&response)
-            .map_err(|message| io::Error::new(io::ErrorKind::InvalidData, message))
+        protocol::parse_brightness_response(&response).map_err(invalid_data)
     }
 
     pub fn set_brightness(&mut self, brightness: u8) -> io::Result<()> {
         self.transact(&protocol::set_brightness_report(brightness))?;
         Ok(())
+    }
+
+    /// Returns whether breathing was on.
+    pub fn disable_breathing(&mut self) -> io::Result<bool> {
+        let response = self.transact(&protocol::get_breathing_report())?;
+        let breathing = protocol::parse_breathing_response(&response).map_err(invalid_data)?;
+        if breathing {
+            self.transact(&protocol::disable_breathing_report())?;
+        }
+        Ok(breathing)
     }
 
     fn transact(&mut self, report: &[u8; REPORT_SIZE]) -> io::Result<[u8; REPORT_SIZE]> {
@@ -75,7 +120,7 @@ impl Keyboard {
         if result == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
-                "keyboard did not answer the VIA request",
+                "module did not answer the VIA request",
             ));
         }
 
@@ -85,21 +130,30 @@ impl Keyboard {
     }
 }
 
-fn is_supported_keyboard(device: &Path) -> io::Result<bool> {
-    let uevent = fs::read_to_string(device.join("uevent"))?;
-    let Some(id) = uevent.lines().find_map(|line| line.strip_prefix("HID_ID=")) else {
-        return Ok(false);
-    };
-    let mut fields = id.split(':');
-    let _bus = fields.next();
-    let vendor = fields.next();
-    let product = fields.next();
-    Ok(vendor == Some(FRAMEWORK_VENDOR)
-        && product.is_some_and(|product| SUPPORTED_PRODUCTS.contains(&product)))
+fn invalid_data(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
 }
 
-fn is_qmk_raw_interface(device: &Path) -> io::Result<bool> {
-    Ok(fs::read(device.join("report_descriptor"))? == QMK_RAW_DESCRIPTOR)
+// Unreadable sysfs entries are skipped: they vanish while a module is detached.
+fn supported_module(device: &Path) -> Option<usize> {
+    let uevent = fs::read_to_string(device.join("uevent")).ok()?;
+    let id = uevent
+        .lines()
+        .find_map(|line| line.strip_prefix("HID_ID="))?;
+    let mut fields = id.split(':');
+    let _bus = fields.next();
+    if fields.next() != Some(FRAMEWORK_VENDOR) {
+        return None;
+    }
+    let product = fields.next()?;
+    SUPPORTED_MODULES
+        .iter()
+        .position(|(supported, _)| *supported == product)
+}
+
+fn is_qmk_raw_interface(device: &Path) -> bool {
+    fs::read(device.join("report_descriptor"))
+        .is_ok_and(|descriptor| descriptor == QMK_RAW_DESCRIPTOR)
 }
 
 #[cfg(test)]
@@ -107,36 +161,52 @@ mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    #[test]
-    fn recognizes_supported_qmk_interface() {
-        let root = temp_dir();
-        let device = root.join("device");
-        fs::create_dir_all(&device).unwrap();
-        fs::write(
-            device.join("uevent"),
-            "DRIVER=hid-generic\nHID_ID=0003:000032AC:00000012\n",
-        )
-        .unwrap();
-        fs::write(device.join("report_descriptor"), QMK_RAW_DESCRIPTOR).unwrap();
+    const OTHER_DESCRIPTOR: &[u8] = &[0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0xc0];
 
-        assert!(is_supported_keyboard(&device).unwrap());
-        assert!(is_qmk_raw_interface(&device).unwrap());
+    #[test]
+    fn finds_keyboard_before_numpad() {
+        let root = temp_dir();
+        add_hidraw(&root, "hidraw1", "00000014", QMK_RAW_DESCRIPTOR);
+        add_hidraw(&root, "hidraw6", "00000018", QMK_RAW_DESCRIPTOR);
+
+        let found = find_modules_in(&root.join("sys"), &root.join("dev")).unwrap();
+        assert_eq!(
+            found,
+            [
+                Device {
+                    path: root.join("dev/hidraw6"),
+                    name: "ISO keyboard",
+                },
+                Device {
+                    path: root.join("dev/hidraw1"),
+                    name: "numpad",
+                },
+            ]
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
-    fn rejects_unrelated_framework_device() {
+    fn skips_unsupported_interfaces() {
         let root = temp_dir();
-        let device = root.join("device");
+        add_hidraw(&root, "hidraw0", "00000012", OTHER_DESCRIPTOR);
+        add_hidraw(&root, "hidraw1", "00000013", QMK_RAW_DESCRIPTOR);
+        fs::create_dir_all(root.join("sys/hidraw2")).unwrap();
+
+        let found = find_modules_in(&root.join("sys"), &root.join("dev")).unwrap();
+        assert!(found.is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn add_hidraw(root: &Path, name: &str, product: &str, descriptor: &[u8]) {
+        let device = root.join("sys").join(name).join("device");
         fs::create_dir_all(&device).unwrap();
         fs::write(
             device.join("uevent"),
-            "DRIVER=hid-generic\nHID_ID=0003:000032AC:00000013\n",
+            format!("DRIVER=hid-generic\nHID_ID=0003:000032AC:{product}\n"),
         )
         .unwrap();
-
-        assert!(!is_supported_keyboard(&device).unwrap());
-        fs::remove_dir_all(root).unwrap();
+        fs::write(device.join("report_descriptor"), descriptor).unwrap();
     }
 
     fn temp_dir() -> PathBuf {

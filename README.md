@@ -1,8 +1,8 @@
 # KDE Plasma Framework Keyboard Brightness
 
-A native Linux bridge that makes the Framework Laptop 16 keyboard backlight available to KDE Plasma's Brightness and Color widget.
+A native Linux bridge that makes the Framework Laptop 16 keyboard/numpad backlight available to KDE Plasma's Brightness and Color widget.
 
-The Framework keyboard runs QMK and exposes brightness through the VIA raw-HID protocol rather than the standard Linux LED interface. This daemon creates a virtual `framework::kbd_backlight` LED with the kernel's `uleds` driver and translates brightness changes in both directions.
+The Framework keyboard/numpad runs QMK and exposes brightness through the VIA raw-HID protocol rather than the standard Linux LED interface. This daemon creates a virtual `framework::kbd_backlight` LED with the kernel's `uleds` driver and translates brightness changes in both directions.
 
 ## How it works
 
@@ -10,19 +10,23 @@ The Framework keyboard runs QMK and exposes brightness through the VIA raw-HID p
 2. Reads and writes brightness with VIA's QMK backlight channel.
 3. Registers `/sys/class/leds/framework::kbd_backlight` with brightness range `0..255`.
 4. Plasma and UPower see that device as a normal keyboard backlight.
-5. Polls the keyboard so brightness changes made with `Fn`+`Space` are reflected in Plasma.
+5. Polls the modules so brightness changes made with `Fn`+`Space`, are reflected in Plasma.
+6. Turns off the backlight breathing effect whenever a module reports it, for example after the breathing toggle key was pressed.
 
-Supported keyboard modules:
+Plasma shows a single keyboard backlight slider, so the keyboard and the numpad share it: the slider sets both, and a brightness change on one module is copied to the other. At startup the numpad takes over the keyboard's brightness. Modules attached or detached while the daemon runs are picked up within a few seconds.
+
+Supported modules:
 
 | Module | USB ID |
 |---|---|
-| ANSI | `32ac:0012` |
-| ISO | `32ac:0018` |
-| JIS | `32ac:0019` |
+| ANSI keyboard | `32ac:0012` |
+| ISO keyboard | `32ac:0018` |
+| JIS keyboard | `32ac:0019` |
+| Numpad | `32ac:0014` |
 
 ## Requirements
 
-- Framework Laptop 16 keyboard with stock QMK/VIA-compatible firmware
+- Framework Laptop 16 keyboard and/or numpad module with stock QMK/VIA-compatible firmware
 - Linux kernel with `CONFIG_LEDS_USER`/the `uleds` module
 - KDE Plasma and UPower
 - Rust toolchain, GCC, Make, and `pkg-config` to build

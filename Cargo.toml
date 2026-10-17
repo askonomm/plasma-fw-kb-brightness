@@ -2,7 +2,7 @@
 name = "kde-plasma-framework-keyboard-brightness"
 version = "0.1.0"
 edition = "2021"
-description = "Expose Framework Laptop 16 QMK keyboard brightness to KDE Plasma"
+description = "Expose Framework Laptop 16 QMK keyboard (and numpad) brightness to KDE Plasma"
 license = "MIT"
 readme = "README.md"
 keywords = ["framework", "kde", "plasma", "keyboard", "backlight"]
