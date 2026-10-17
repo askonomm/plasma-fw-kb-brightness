@@ -120,7 +120,7 @@ sudo target/debug/kde-plasma-framework-keyboard-brightness
 
 ## Contribution
 
-You can send patches to [mailto:asko@nmm.ee](asko@nmm.ee).
+You can send patches to [asko@nmm.ee](mailto:asko@nmm.ee).
 
 ## License
 
