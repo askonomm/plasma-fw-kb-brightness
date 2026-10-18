@@ -13,6 +13,8 @@ The Framework keyboard/numpad runs QMK and exposes brightness through the VIA ra
 5. Polls the modules so brightness changes made with `Fn`+`Space`, are reflected in Plasma.
 6. Turns off the backlight breathing effect whenever a module reports it, for example after the breathing toggle key was pressed.
 
+Polling also reapplies the reported brightness using volatile writes. This corrects wake/unlock cases where the physical backlight turns on even though QMK and Plasma still report the previous level (including 0%).
+
 Plasma shows a single keyboard backlight slider, so the keyboard and the numpad share it: the slider sets both, and a brightness change on one module is copied to the other. At startup the numpad takes over the keyboard's brightness. Modules attached or detached while the daemon runs are picked up within a few seconds.
 
 Supported modules:
