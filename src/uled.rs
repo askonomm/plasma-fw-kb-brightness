@@ -48,6 +48,13 @@ impl VirtualLed {
     pub fn publish_brightness(&self, brightness: u8) -> io::Result<()> {
         std::fs::write(&self.brightness_path, brightness.to_string())
     }
+
+    pub fn brightness(&self) -> io::Result<u8> {
+        std::fs::read_to_string(&self.brightness_path)?
+            .trim()
+            .parse()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+    }
 }
 
 fn registration_bytes() -> [u8; REGISTRATION_SIZE] {

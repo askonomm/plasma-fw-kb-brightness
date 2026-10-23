@@ -10,3 +10,4 @@ categories = ["os::linux-apis", "hardware-support"]
 
 [dependencies]
 libc = "0.2"
+zbus = "5"

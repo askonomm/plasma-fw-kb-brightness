@@ -1,3 +1,4 @@
+mod desktop;
 mod hid;
 mod protocol;
 mod uled;
@@ -97,29 +98,92 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => return Err(error.into()),
     }
     led.publish_brightness(brightness)?;
+    let mut desktop = desktop::DesktopSync::default();
+    desktop.queue(brightness);
     eprintln!("created /sys/class/leds/{}", uled::LED_NAME);
 
     let mut last_scan = Instant::now();
-    loop {
-        match receiver.recv_timeout(POLL_INTERVAL) {
-            Ok(Ok(requested)) => {
-                brightness = requested;
-                retain_working(&mut backlights, |backlight| {
-                    backlight.set_brightness(requested)
-                });
+    run_event_loop(&receiver, POLL_INTERVAL, |event| {
+        match event {
+            Some(requested) => {
+                apply_request(
+                    requested,
+                    led.brightness()?,
+                    &mut brightness,
+                    &mut backlights,
+                    &mut desktop,
+                );
             }
-            Ok(Err(error)) => return Err(error.into()),
+            None => {
+                poll_backlights(
+                    &mut backlights,
+                    &mut brightness,
+                    &led,
+                    &mut last_scan,
+                    &mut desktop,
+                )?;
+                // A slider write can arrive while HID I/O is in progress. Do
+                // not let a pending desktop notification overwrite that write.
+                let latest = led.brightness()?;
+                apply_request(
+                    latest,
+                    latest,
+                    &mut brightness,
+                    &mut backlights,
+                    &mut desktop,
+                );
+                if let Err(error) = desktop.flush(desktop::notify) {
+                    eprintln!("cannot notify UPower (will retry): {error}");
+                }
+            }
+        }
+        Ok(())
+    })?;
+    Ok(())
+}
+
+fn run_event_loop(
+    receiver: &mpsc::Receiver<io::Result<u8>>,
+    interval: Duration,
+    mut handle: impl FnMut(Option<u8>) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut next_poll = Instant::now() + interval;
+    loop {
+        match receiver.recv_timeout(next_poll.saturating_duration_since(Instant::now())) {
+            Ok(request) => handle(Some(request?))?,
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(io::Error::new(
                     io::ErrorKind::BrokenPipe,
                     "virtual LED monitor stopped",
-                )
-                .into());
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                poll_backlights(&mut backlights, &mut brightness, &led, &mut last_scan)?;
+                ));
             }
         }
+        // Check after every event, not just on an idle-channel timeout.
+        if Instant::now() >= next_poll {
+            handle(None)?;
+            next_poll = Instant::now() + interval;
+        }
+    }
+}
+
+fn accept_request(requested: u8, current_sysfs: u8, brightness: u8) -> bool {
+    // Publications feed back through uleds too. Ignore echoes, and queued
+    // events superseded by a newer sysfs write, rather than replaying them.
+    requested == current_sysfs && requested != brightness
+}
+
+fn apply_request<M: BacklightHardware>(
+    requested: u8,
+    current_sysfs: u8,
+    brightness: &mut u8,
+    backlights: &mut Vec<Backlight<M>>,
+    desktop: &mut desktop::DesktopSync,
+) {
+    if accept_request(requested, current_sysfs, *brightness) {
+        desktop.cancel();
+        *brightness = requested;
+        retain_working(backlights, |backlight| backlight.set_brightness(requested));
     }
 }
 
@@ -128,16 +192,41 @@ fn poll_backlights(
     brightness: &mut u8,
     led: &VirtualLed,
     last_scan: &mut Instant,
+    desktop: &mut desktop::DesktopSync,
 ) -> io::Result<()> {
-    if let Some(changed) = sync_hardware_changes(backlights) {
-        if changed != *brightness {
-            *brightness = changed;
+    let previous = *brightness;
+    publish_hardware_changes(
+        backlights,
+        brightness,
+        |changed| {
+            if led.brightness()? != previous {
+                return Ok(false);
+            }
             led.publish_brightness(changed)?;
-        }
-    }
+            Ok(true)
+        },
+        desktop,
+    )?;
     if last_scan.elapsed() >= RESCAN_INTERVAL {
         attach_new_modules(backlights, Some(*brightness))?;
         *last_scan = Instant::now();
+    }
+    Ok(())
+}
+
+fn publish_hardware_changes<M: BacklightHardware>(
+    backlights: &mut Vec<Backlight<M>>,
+    brightness: &mut u8,
+    mut publish: impl FnMut(u8) -> io::Result<bool>,
+    desktop: &mut desktop::DesktopSync,
+) -> io::Result<()> {
+    if let Some(changed) = sync_hardware_changes(backlights) {
+        // The publisher can decline if a newer slider write arrived during
+        // HID I/O. The caller then reconciles that sysfs request instead.
+        if changed != *brightness && publish(changed)? {
+            *brightness = changed;
+            desktop.queue(changed);
+        }
     }
     Ok(())
 }
@@ -204,6 +293,137 @@ fn stop_breathing(module: &mut impl BacklightHardware) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn continuous_slider_events_do_not_starve_polling() {
+        let (sender, receiver) = mpsc::channel();
+        sender.send(Ok(85)).unwrap();
+        let start = Instant::now();
+        let mut requests = 0;
+        let error = run_event_loop(&receiver, Duration::from_millis(5), |event| {
+            if event.is_none() {
+                return Err(io::Error::other("poll reached"));
+            }
+            requests += 1;
+            // Keep the channel nonempty, without sleeps or a racing producer.
+            sender.send(Ok(85)).unwrap();
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "polling was starved"
+            );
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "poll reached");
+        assert!(requests > 0);
+    }
+
+    #[test]
+    fn idle_channel_still_polls() {
+        let (_sender, receiver) = mpsc::channel();
+        let error = run_event_loop(&receiver, Duration::from_millis(1), |event| {
+            assert!(event.is_none());
+            Err(io::Error::other("poll reached"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "poll reached");
+    }
+
+    #[test]
+    fn publications_and_superseded_requests_are_not_replayed_to_hardware() {
+        assert!(!accept_request(85, 85, 85), "own publication echo");
+        assert!(!accept_request(85, 170, 170), "old queued publication");
+        assert!(!accept_request(85, 170, 0), "superseded slider event");
+        assert!(accept_request(170, 170, 85), "latest slider request");
+    }
+
+    #[test]
+    fn hardware_change_publishes_sysfs_and_queues_desktop_notification() {
+        let mut backlights = vec![backlight(0), backlight(0)];
+        backlights[0].module.reported = 85;
+        let mut brightness = 0;
+        let mut desktop = desktop::DesktopSync::default();
+        let mut published = Vec::new();
+        publish_hardware_changes(
+            &mut backlights,
+            &mut brightness,
+            |value| {
+                published.push(value);
+                Ok(true)
+            },
+            &mut desktop,
+        )
+        .unwrap();
+        assert_eq!(published, [85]);
+        assert_eq!(brightness, 85);
+        let mut notifications = Vec::new();
+        desktop
+            .flush(|value| {
+                notifications.push(value);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(notifications, [85]);
+        assert_eq!(backlights[1].module.output, 85);
+    }
+
+    #[test]
+    fn stale_echo_cannot_undo_new_hardware_change() {
+        let mut backlights = vec![backlight(170)];
+        let mut brightness = 170;
+        let mut desktop = desktop::DesktopSync::default();
+        desktop.queue(170);
+        apply_request(85, 170, &mut brightness, &mut backlights, &mut desktop);
+        assert!(backlights[0].module.writes.is_empty());
+        assert_eq!(brightness, 170);
+        desktop
+            .flush(|value| {
+                assert_eq!(value, 170);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn slider_write_cancels_pending_hardware_notification_and_updates_all_modules() {
+        let mut backlights = vec![backlight(85), backlight(85)];
+        let mut brightness = 85;
+        let mut desktop = desktop::DesktopSync::default();
+        desktop.queue(85);
+        apply_request(170, 170, &mut brightness, &mut backlights, &mut desktop);
+        assert_eq!(brightness, 170);
+        assert!(backlights
+            .iter()
+            .all(|backlight| backlight.module.output == 170));
+        desktop
+            .flush(|_| panic!("old hardware notification overwrote slider"))
+            .unwrap();
+    }
+
+    #[test]
+    fn slider_write_during_hardware_poll_takes_priority_over_publication() {
+        let mut backlights = vec![backlight(0), backlight(0)];
+        backlights[0].module.reported = 85;
+        let mut brightness = 0;
+        let mut desktop = desktop::DesktopSync::default();
+        publish_hardware_changes(
+            &mut backlights,
+            &mut brightness,
+            |_| Ok(false),
+            &mut desktop,
+        )
+        .unwrap();
+        assert_eq!(brightness, 0);
+        desktop
+            .flush(|_| panic!("must not notify about the superseded hardware change"))
+            .unwrap();
+        // This is the sysfs write detected by the publisher after the HID read.
+        apply_request(170, 170, &mut brightness, &mut backlights, &mut desktop);
+        assert_eq!(brightness, 170);
+        assert!(backlights
+            .iter()
+            .all(|backlight| backlight.module.output == 170));
+    }
 
     struct FakeModule {
         reported: u8,
