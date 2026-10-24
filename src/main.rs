@@ -1,6 +1,7 @@
 mod desktop;
 mod hid;
 mod protocol;
+mod resume;
 mod uled;
 
 use hid::{Device, Module};
@@ -103,7 +104,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eprintln!("created /sys/class/leds/{}", uled::LED_NAME);
 
     let mut last_scan = Instant::now();
+    let mut resume = resume::ResumeDetector::new()?;
     run_event_loop(&receiver, POLL_INTERVAL, |event| {
+        // Do this before *either* a queued uleds event or a hardware poll can
+        // replace the pre-suspend target with a firmware/desktop reset value.
+        if resume.check()? {
+            eprintln!("resume detected: restoring pre-suspend brightness {brightness}");
+            restore_after_resume(
+                &mut backlights,
+                brightness,
+                |value| led.publish_brightness(value),
+                &mut desktop,
+            )?;
+        }
         match event {
             Some(requested) => {
                 apply_request(
@@ -181,10 +194,29 @@ fn apply_request<M: BacklightHardware>(
     desktop: &mut desktop::DesktopSync,
 ) {
     if accept_request(requested, current_sysfs, *brightness) {
+        eprintln!(
+            "virtual LED brightness request: {} -> {requested}",
+            *brightness
+        );
         desktop.cancel();
         *brightness = requested;
         retain_working(backlights, |backlight| backlight.set_brightness(requested));
     }
+}
+
+fn restore_after_resume<M: BacklightHardware>(
+    backlights: &mut Vec<Backlight<M>>,
+    brightness: u8,
+    mut publish: impl FnMut(u8) -> io::Result<()>,
+    desktop: &mut desktop::DesktopSync,
+) -> io::Result<()> {
+    retain_working(backlights, |backlight| {
+        stop_breathing(&mut backlight.module)?;
+        backlight.set_brightness(brightness)
+    });
+    publish(brightness)?;
+    desktop.queue(brightness);
+    Ok(())
 }
 
 fn poll_backlights(
@@ -224,6 +256,10 @@ fn publish_hardware_changes<M: BacklightHardware>(
         // The publisher can decline if a newer slider write arrived during
         // HID I/O. The caller then reconciles that sysfs request instead.
         if changed != *brightness && publish(changed)? {
+            eprintln!(
+                "hardware-reported brightness change: {} -> {changed}",
+                *brightness
+            );
             *brightness = changed;
             desktop.queue(changed);
         }
@@ -482,6 +518,89 @@ mod tests {
             assert_eq!(backlight.module.output, brightness);
             assert_eq!(backlight.module.writes, [brightness]);
         }
+    }
+
+    #[test]
+    fn resume_restores_target_even_when_firmware_reported_brightness_also_resets() {
+        for target in [0, 85, 170, 255] {
+            let mut backlights = vec![backlight(target), backlight(target)];
+            for backlight in &mut backlights {
+                backlight.module.reported = 255;
+                backlight.module.output = 255;
+                backlight.module.breathing = true;
+            }
+            let mut brightness = target;
+            let mut desktop = desktop::DesktopSync::default();
+            desktop.queue(255);
+            let mut sysfs = 255;
+            restore_after_resume(
+                &mut backlights,
+                brightness,
+                |value| {
+                    sysfs = value;
+                    Ok(())
+                },
+                &mut desktop,
+            )
+            .unwrap();
+
+            // A pre-existing wake/reset event must not undo the restoration.
+            apply_request(255, sysfs, &mut brightness, &mut backlights, &mut desktop);
+            assert_eq!(brightness, target);
+            assert_eq!(sysfs, target);
+            assert_eq!(sync_hardware_changes(&mut backlights), None);
+            for backlight in &backlights {
+                assert_eq!(backlight.last_brightness, target);
+                assert_eq!(backlight.module.reported, target);
+                assert_eq!(backlight.module.output, target);
+                assert!(!backlight.module.breathing);
+            }
+            desktop
+                .flush(|value| {
+                    assert_eq!(value, target);
+                    Ok(())
+                })
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn resume_keeps_target_when_a_module_is_temporarily_unavailable() {
+        let mut backlights = vec![backlight(0), backlight(0)];
+        backlights[0].module.fail_write = true;
+        let mut desktop = desktop::DesktopSync::default();
+        let mut published = Vec::new();
+        restore_after_resume(
+            &mut backlights,
+            0,
+            |value| {
+                published.push(value);
+                Ok(())
+            },
+            &mut desktop,
+        )
+        .unwrap();
+        assert_eq!(backlights.len(), 1);
+        assert_eq!(backlights[0].module.output, 0);
+        assert_eq!(published, [0]);
+        desktop
+            .flush(|value| {
+                assert_eq!(value, 0);
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn hardware_keys_still_work_after_resume_restoration() {
+        let mut backlights = vec![backlight(0), backlight(0)];
+        let mut desktop = desktop::DesktopSync::default();
+        restore_after_resume(&mut backlights, 0, |_| Ok(()), &mut desktop).unwrap();
+        backlights[0].module.reported = 85;
+        assert_eq!(sync_hardware_changes(&mut backlights), Some(85));
+        assert!(backlights
+            .iter()
+            .all(|backlight| backlight.module.output == 85));
     }
 
     #[test]

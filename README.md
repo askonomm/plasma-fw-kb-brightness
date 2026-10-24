@@ -21,6 +21,8 @@ Polling runs even during continuous slider updates. VIA transactions discard que
 
 Polling also reapplies the reported brightness using volatile writes. This corrects wake/unlock cases where the physical backlight turns on even though QMK and Plasma still report the previous level (including 0%).
 
+After system suspend, the daemon restores its pre-suspend target before processing queued brightness events or polling the hardware. This also handles firmware that resets its *reported* level on wake, which would otherwise be mistaken for a brightness-key change. Resume detection compares Linux's suspend-aware boot clock with its monotonic clock; it is independent of wall-clock changes and does not require a desktop session. The service journal records resume restorations, hardware-reported level changes, and virtual-LED requests to help distinguish firmware resets from desktop writes.
+
 Plasma shows a single keyboard backlight slider, so the keyboard and the numpad share it: the slider sets both, and a brightness change on one module is copied to the other. At startup the numpad takes over the keyboard's brightness. Modules attached or detached while the daemon runs are picked up within a few seconds.
 
 Supported modules:
