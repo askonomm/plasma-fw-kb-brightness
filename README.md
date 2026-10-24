@@ -13,7 +13,15 @@ The Framework keyboard/numpad runs QMK and exposes brightness through the VIA ra
 5. Polls the modules so brightness changes made with `Fn`+`Space`, are reflected in Plasma.
 6. Turns off the backlight breathing effect whenever a module reports it, for example after the breathing toggle key was pressed.
 
+Hardware changes are also published through UPower's D-Bus API so Plasma receives brightness-change notifications. The virtual `uleds` device cannot emit the kernel's `brightness_hw_changed` event, so updating sysfs alone is not sufficient. Notifications are retried if UPower is starting or restarting, and newer slider/key changes supersede pending notifications. On older UPower versions without per-keyboard enumeration, notifications are sent only when this is the sole keyboard backlight LED.
+
+When this is the sole keyboard backlight, both UPower's per-device and legacy/composite interfaces are notified. With multiple keyboard backlights, only the Framework device is updated: UPower's composite setter would change all of them. Older Plasma versions that listen only to the composite interface may therefore not refresh their slider for hardware changes in that multi-keyboard setup.
+
+Polling runs even during continuous slider updates. VIA transactions discard queued replies and wait for a matching response (including the exact value for writes), so another VIA client's unrelated packets do not trigger a reconnect. VIA has no transaction IDs: concurrent clients issuing identical requests cannot be distinguished, and clients that actively change brightness still share control of the hardware.
+
 Polling also reapplies the reported brightness using volatile writes. This corrects wake/unlock cases where the physical backlight turns on even though QMK and Plasma still report the previous level (including 0%).
+
+After system suspend, the daemon restores its pre-suspend target before processing queued brightness events or polling the hardware. This also handles firmware that resets its *reported* level on wake, which would otherwise be mistaken for a brightness-key change. Resume detection compares Linux's suspend-aware boot clock with its monotonic clock; it is independent of wall-clock changes and does not require a desktop session. The service journal records resume restorations, hardware-reported level changes, and virtual-LED requests to help distinguish firmware resets from desktop writes.
 
 Plasma shows a single keyboard backlight slider, so the keyboard and the numpad share it: the slider sets both, and a brightness change on one module is copied to the other. At startup the numpad takes over the keyboard's brightness. Modules attached or detached while the daemon runs are picked up within a few seconds.
 
@@ -31,6 +39,7 @@ Supported modules:
 - Framework Laptop 16 keyboard and/or numpad module with stock QMK/VIA-compatible firmware
 - Linux kernel with `CONFIG_LEDS_USER`/the `uleds` module
 - KDE Plasma and UPower
+- A system D-Bus (used to notify UPower about hardware brightness changes)
 - Rust toolchain, GCC, Make, and `pkg-config` to build
 - `sudo` access to install the system service
 
@@ -106,6 +115,8 @@ cargo build
 make build
 node --test tests/*.test.mjs
 ```
+
+The Rust tests include HID packet-exchange regressions and a mock UPower service on a private D-Bus; install `dbus-daemon` to run them. They do not require root or access to the real keyboard, virtual LED, or system bus.
 
 Running the daemon manually requires root because Fedora restricts `/dev/uleds` and `/dev/hidraw*`:
 

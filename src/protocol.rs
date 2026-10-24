@@ -6,6 +6,15 @@ const QMK_BACKLIGHT_CHANNEL: u8 = 0x01;
 const QMK_BACKLIGHT_BRIGHTNESS: u8 = 0x01;
 const QMK_BACKLIGHT_EFFECT: u8 = 0x02;
 
+pub fn response_matches(request: &[u8; REPORT_SIZE], response: &[u8; REPORT_SIZE]) -> bool {
+    if request[0] == CUSTOM_SET_VALUE {
+        // VIA echoes the entire write, including the requested value.
+        response == request
+    } else {
+        response[..3] == request[..3]
+    }
+}
+
 pub fn get_brightness_report() -> [u8; REPORT_SIZE] {
     report(CUSTOM_GET_VALUE, QMK_BACKLIGHT_BRIGHTNESS, 0)
 }
