@@ -33,7 +33,7 @@ main() {
         return 1
     fi
 
-    repo=https://git.nmm.ee/asko/plasma-fw-kb-brightness
+    repo=https://github.com/askonomm/plasma-fw-kb-brightness
     version=${1:-}
     if [ -z "$version" ]; then
         # Resolve once so the archive and checksum always come from the same tag.

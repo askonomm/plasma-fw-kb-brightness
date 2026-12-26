@@ -50,7 +50,7 @@ Supported modules:
 On Linux x86-64 or ARM64, install the latest stable release without Git, Rust, or Make:
 
 ```sh
-curl -fsSL https://git.nmm.ee/asko/plasma-fw-kb-brightness/raw/branch/master/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/askonomm/plasma-fw-kb-brightness/master/install.sh | sh
 ```
 
 The installer requires `curl`, `tar` with gzip support, `sha256sum`, standard Linux utilities, systemd, and `modprobe`. It downloads the architecture-specific archive, verifies its SHA-256 checksum, installs the executable and service configuration, loads `uleds`, and enables/restarts the service. It uses `sudo` for installation unless already running as root. Checksums detect corruption; they are not independent signatures of the release.
@@ -58,7 +58,7 @@ The installer requires `curl`, `tar` with gzip support, `sha256sum`, standard Li
 To inspect the script first or install a specific version:
 
 ```sh
-curl -fsSL https://git.nmm.ee/asko/plasma-fw-kb-brightness/raw/branch/master/install.sh -o install.sh
+curl -fsSL https://raw.githubusercontent.com/askonomm/plasma-fw-kb-brightness/master/install.sh -o install.sh
 # Review install.sh before running it.
 sh install.sh v0.1.0
 ```

@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const installer = fileURLToPath(new URL("../install.sh", import.meta.url));
 const mock = fileURLToPath(new URL("helpers/installer-command.mjs", import.meta.url));
 const name = "kde-plasma-framework-keyboard-brightness";
-const repo = "https://git.nmm.ee/asko/plasma-fw-kb-brightness";
+const repo = "https://github.com/askonomm/plasma-fw-kb-brightness";
 let fixture;
 
 function createArchive(directory, arch) {
